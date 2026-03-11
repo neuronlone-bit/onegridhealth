@@ -1,0 +1,311 @@
+import { useState, useEffect, useRef, useCallback } from "react";
+
+// ─── CONSTANTS ────────────────────────────────────────────────────────────────
+const SEV_CLR = { low:"#22c55e", medium:"#f97316", high:"#ef4444", critical:"#a855f7" };
+const STA_CLR = { heavy:"#ef4444", moderate:"#f97316", clear:"#22c55e" };
+const ADS = [
+  { bg:"linear-gradient(135deg,#0d1f3c,#0a2a4a)", accent:"#00d4ff", brand:"Hertz Global",     text:"Rent smart, drive local",       sub:"Book now in 180+ countries →" },
+  { bg:"linear-gradient(135deg,#0a1628,#132240)", accent:"#34d399", brand:"TomTom Premium",   text:"Real-time maps, zero ads",       sub:"Upgrade your navigation →" },
+  { bg:"linear-gradient(135deg,#160d2c,#1e1040)", accent:"#f59e0b", brand:"eDriving Insure",  text:"Instant global road cover",      sub:"Get a quote in 60 sec →" },
+  { bg:"linear-gradient(135deg,#0f1f0a,#152810)", accent:"#86efac", brand:"GreenRide Co.",    text:"Carbon-neutral fleet near you",  sub:"Offset your drive today →" },
+];
+
+// ─── HELPERS ──────────────────────────────────────────────────────────────────
+async function reverseGeocode(lat, lon) {
+  const r = await fetch(https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lon}&format=json);
+  const d = await r.json();
+  return {
+    city:        d.address?.city || d.address?.town || d.address?.village || d.address?.county || "Unknown City",
+    country:     d.address?.country || "Unknown Country",
+    countryCode: (d.address?.country_code || "XX").toUpperCase(),
+    lat, lon,
+  };
+}
+
+async function callClaude(prompt, sys) {
+  const res = await fetch("https://api.anthropic.com/v1/messages", {
+    method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({
+      model:"claude-sonnet-4-20250514", max_tokens:2000,
+      system: sys || "You are a traffic data API. Respond ONLY with valid compact JSON, no markdown, no backticks, no trailing commas.",
+      messages:[{ role:"user", content:prompt }]
+    })
+  });
+  const data = await res.json();
+  const text = (data.content||[]).map(b=>b.text||"").join("").replace(/json|/g,"").trim();
+  return JSON.parse(text);
+}
+
+// ─── TINY SHARED COMPONENTS ───────────────────────────────────────────────────
+function AdBanner({ idx=0 }) {
+  const ad = ADS[idx % ADS.length];
+  return (
+    <div style={{ background:ad.bg, borderRadius:14, padding:"11px 16px", display:"flex", alignItems:"center", justifyContent:"space-between", border:1px solid ${ad.accent}28, position:"relative", overflow:"hidden" }}>
+      <div style={{ position:"absolute", inset:0, opacity:0.025, backgroundImage:"radial-gradient(#fff 1px,transparent 1px)", backgroundSize:"14px 14px" }}/>
+      <div>
+        <div style={{ display:"flex", alignItems:"center", gap:5, marginBottom:3 }}>
+          <span style={{ fontSize:8, color:ad.accent, border:1px solid ${ad.accent}, padding:"1px 5px", borderRadius:3, fontFamily:"monospace", letterSpacing:1 }}>AD</span>
+          <span style={{ fontSize:10, color:"#64748b", fontWeight:600 }}>{ad.brand}</span>
+        </div>
+        <div style={{ fontSize:13, fontWeight:700, color:"#f1f5f9" }}>{ad.text}</div>
+        <div style={{ fontSize:10, color:ad.accent, marginTop:2 }}>{ad.sub}</div>
+      </div>
+      <button style={{ background:ad.accent, color:"#000", border:"none", borderRadius:8, padding:"7px 13px", fontSize:11, fontWeight:800, cursor:"pointer", flexShrink:0 }}>Open</button>
+    </div>
+  );
+}
+function Skel({ h=60, mb=10 }) {
+  return <div style={{ background:"linear-gradient(90deg,#0a1525,#132240,#0a1525)", backgroundSize:"200%", borderRadius:12, height:h, animation:"shimmer 1.5s infinite", marginBottom:mb }}/>;
+}
+function Tag({ children, color="#00d4ff" }) {
+  return <span style={{ background:color+"18", border:1px solid ${color}40, color, fontSize:10, fontWeight:700, padding:"2px 8px", borderRadius:99, whiteSpace:"nowrap" }}>{children}</span>;
+}
+function Pill({ children, active, onClick, color="#00d4ff" }) {
+  return <button onClick={onClick} style={{ background:active?color:"#0a1525", border:1px solid ${active?color:color+"28"}, color:active?"#000":color+"99", borderRadius:99, padding:"6px 14px", fontSize:11, fontWeight:700, cursor:"pointer", whiteSpace:"nowrap", flexShrink:0, transition:"all 0.2s" }}>{children}</button>;
+}
+
+// ─── TRAFFIC TAB ──────────────────────────────────────────────────────────────
+function TrafficTab({ location, data, loading }) {
+  if (loading) return <div>{[90,12,55,10,55,10,55,10].map((h,i)=><Skel key={i} h={h} mb={8}/>)}</div>;
+  if (!data) return null;
+  const { congestion, hotspots, summary } = data;
+  const cColor = congestion>70?"#ef4444":congestion>45?"#f97316":"#22c55e";
+  return (
+    <div>
+      <div style={{ background:"linear-gradient(135deg,#0c1a2e,#0f2340)", border:"1px solid #00d4ff20", borderRadius:18, padding:18, marginBottom:16, position:"relative", overflow:"hidden" }}>
+        <div style={{ position:"absolute", top:-40, right:-40, width:140, height:140, borderRadius:"50%", background:"#00d4ff06", border:"1px solid #00d4ff12" }}/>
+        <div style={{ fontSize:10, color:"#00d4ff", fontWeight:700, letterSpacing:1, marginBottom:6 }}>📍 {location.city}, {location.country}</div>
+        <div style={{ display:"flex", gap:16, alignItems:"flex-end", marginBottom:14 }}>
+          <div>
+            <div style={{ fontSize:54, fontWeight:900, color:cColor, lineHeight:1 }}>{congestion}<span style={{ fontSize:16, color:"#334155" }}>%</span></div>
+            <div style={{ fontSize:11, color:"#475569", marginTop:2 }}>City Congestion Index</div>
+          </div>
+          <div style={{ flex:1, fontSize:12, color:"#64748b", lineHeight:1.6, paddingBottom:4 }}>{summary}</div>
+        </div>
+        <div style={{ background:"#061220", borderRadius:12, height:140, position:"relative", overflow:"hidden" }}>
+          <div style={{ position:"absolute", inset:0, opacity:0.05, backgroundImage:"repeating-linear-gradient(0deg,#00d4ff 0,#00d4ff 1px,transparent 0,transparent 36px),repeating-linear-gradient(90deg,#00d4ff 0,#00d4ff 1px,transparent 0,transparent 36px)" }}/>
+          {(hotspots||[]).map((h,i)=>{
+            const px=[{l:"34%",t:"50%"},{l:"58%",t:"28%"},{l:"20%",t:"68%"},{l:"70%",t:"60%"},{l:"48%",t:"18%"},{l:"80%",t:"42%"},{l:"12%",t:"36%"},{l:"63%",t:"80%"}];
+            const p=px[i%px.length]; const c=h.level>70?"#ef4444":h.level>45?"#f97316":"#22c55e";
+            return <div key={i} style={{ position:"absolute", left:p.l, top:p.t, transform:"translate(-50%,-50%)" }}>
+              <div style={{ width:8+h.level/11, height:8+h.level/11, borderRadius:"50%", background:c, boxShadow:0 0 ${h.level/7}px ${c}, animation:h.level>65?"pulse 2s infinite":"none" }}/>
+            </div>;
+          })}
+          <div style={{ position:"absolute", bottom:8, left:10, fontSize:9, color:"#1a3a5a" }}>{location.city} Metro</div>
+        </div>
+      </div>
+      <div style={{ fontSize:11, fontWeight:700, color:"#334155", marginBottom:10, letterSpacing:1 }}>LIVE HOTSPOTS</div>
+      {(hotspots||[]).map((h,i)=>{
+        const c=h.level>70?"#ef4444":h.level>45?"#f97316":"#22c55e";
+        return <div key={i} style={{ display:"flex", alignItems:"center", gap:10, marginBottom:10 }}>
+          <span style={{ fontSize:9, color:c, width:12 }}>{h.trend==="up"?"↑":h.trend==="down"?"↓":"→"}</span>
+          <div style={{ fontSize:12, color:"#cbd5e1", flex:1, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>{h.name}</div>
+          <div style={{ width:80, background:"#0a1525", borderRadius:99, height:5 }}>
+            <div style={{ width:${h.level}%, height:"100%", background:c, borderRadius:99 }}/>
+          </div>
+          <span style={{ fontSize:11, fontWeight:700, color:c, width:30, textAlign:"right" }}>{h.level}%</span>
+        </div>;
+      })}
+      <div style={{ marginTop:14 }}><AdBanner idx={0}/></div>
+    </div>
+  );
+}
+
+// ─── ROUTES TAB ───────────────────────────────────────────────────────────────
+function RoutesTab({ data, loading, onPremium }) {
+  const [ex, setEx] = useState(null);
+  if (loading) return <div>{[70,70,14,70,70].map((h,i)=><Skel key={i} h={h} mb={10}/>)}</div>;
+  return (
+    <div>
+      <div style={{ fontSize:11, fontWeight:700, color:"#334155", marginBottom:12, letterSpacing:1 }}>ROUTES NEAR YOU</div>
+      {(data?.routes||[]).map((r,i)=>(
+        <div key={i}>
+          <div onClick={()=>setEx(ex===i?null:i)} style={{ background:"#0a1525", border:r.sponsored?"1px solid #f59e0b30":"1px solid #0f2040", borderRadius:14, padding:"14px 16px", marginBottom:10, cursor:"pointer", position:"relative" }}>
+            {r.sponsored && <span style={{ position:"absolute", top:10, right:12, fontSize:8, color:"#f59e0b", border:"1px solid #f59e0b44", padding:"1px 6px", borderRadius:3, fontFamily:"monospace", letterSpacing:1 }}>SPONSORED</span>}
+            <div style={{ display:"flex", justifyContent:"space-between", gap:8, alignItems:"flex-start" }}>
+              <div style={{ flex:1, minWidth:0 }}>
+                <div style={{ fontSize:14, fontWeight:700, color:"#f1f5f9", marginBottom:3 }}>{r.name}</div>
+                <div style={{ fontSize:11, color:"#334155" }}>{r.via} · {r.distance}</div>
+                {r.sponsored && <div style={{ fontSize:10, color:"#f59e0b", marginTop:3 }}>Suggested by {r.sponsor}</div>}
+              </div>
+              <div style={{ textAlign:"right", flexShrink:0 }}>
+                <div style={{ fontSize:24, fontWeight:900, color:"#f1f5f9", lineHeight:1 }}>{r.eta}<span style={{ fontSize:11, fontWeight:400, color:"#334155" }}> min</span></div>
+                <Tag color={STA_CLR[r.status]||"#64748b"}>{r.status}</Tag>
+              </div>
+            </div>
+            {ex===i && r.alt && <div style={{ marginTop:10, background:"#132240", borderRadius:8, padding:"8px 12px", fontSize:12, color:"#94a3b8" }}>💡 Alt: {r.alt}</div>}
+            {ex!==i && r.alt && <div style={{ fontSize:10, color:"#00d4ff", marginTop:5 }}>Alt route available ›</div>}
+          </div>
+          {i===1 && <div style={{ marginBottom:10 }}><AdBanner idx={1}/></div>}
+        </div>
+      ))}
+      <div style={{ background:"#0a1525", border:"1px dashed #0f2040", borderRadius:14, padding:16, textAlign:"center", marginTop:4 }}>
+        <div style={{ fontSize:20, marginBottom:6 }}>🔒</div>
+        <div style={{ fontWeight:700, color:"#f1f5f9", marginBottom:4 }}>Unlock All Routes</div>
+        <div style={{ fontSize:12, color:"#475569", marginBottom:12 }}>Live ETA, voice guidance & ad-free</div>
+        <button onClick={onPremium} style={{ background:"linear-gradient(135deg,#00d4ff,#0080ff)", border:"none", borderRadius:10, padding:"10px 24px", color:"#000", fontWeight:800, fontSize:13, cursor:"pointer" }}>Go Pro</button>
+      </div>
+    </div>
+  );
+}
+
+// ─── ALERTS TAB ───────────────────────────────────────────────────────────────
+function AlertsTab({ data, loading }) {
+  if (loading) return <div>{[70,70,70,70].map((h,i)=><Skel key={i} h={h}/>)}</div>;
+  const sevC = { high:"#ef4444", medium:"#f97316", low:"#eab308" };
+  return (
+    <div>
+      <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:14 }}>
+        <div style={{ fontSize:11, fontWeight:700, color:"#334155", letterSpacing:1 }}>LIVE ALERTS</div>
+        <span style={{ fontSize:10, color:"#22c55e", border:"1px solid #22c55e44", padding:"2px 8px", borderRadius:99 }}>● Live</span>
+      </div>
+      {(data?.alerts||[]).map((a,i)=>(
+        <div key={i}>
+          <div style={{ display:"flex", gap:12, padding:"12px 0", borderBottom:"1px solid #0a1525" }}>
+            <span style={{ fontSize:22, flexShrink:0 }}>{a.icon}</span>
+            <div style={{ flex:1 }}>
+              <div style={{ fontSize:13, color:"#e2e8f0", lineHeight:1.5 }}>{a.text}</div>
+              <div style={{ fontSize:10, color:"#1e3a5a", marginTop:4 }}>{a.time}</div>
+            </div>
+            <div style={{ width:3, borderRadius:99, background:sevC[a.severity]||"#334155", flexShrink:0 }}/>
+          </div>
+          {i===1 && <div style={{ padding:"12px 0" }}><AdBanner idx={2}/></div>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ─── GOV'T TAB — RULES ────────────────────────────────────────────────────────
+// ═══════════════════════════════════════════════════════════════════════════════
+function RulesPanel({ rules, country }) {
+  const [open, setOpen] = useState(null);
+  const [search, setSearch] = useState("");
+  const [catFilter, setCatFilter] = useState("all");
+  const cats = ["all", ...(rules||[]).map(r=>r.category)];
+  const filtered = (rules||[]).filter(cat =>
+    (catFilter==="all" || cat.category===catFilter) &&
+    (search==="" || cat.rules?.some(r=>r.rule?.toLowerCase().includes(search.toLowerCase())||r.note?.toLowerCase().includes(search.toLowerCase())))
+  );
+  const catColors = ["#00d4ff","#22c55e","#f59e0b","#ef4444","#a855f7","#f97316","#06b6d4"];
+  return (
+    <div>
+      {/* Header */}
+      <div style={{ background:"linear-gradient(135deg,#061624,#0a2040)", border:"1px solid #00d4ff18", borderRadius:14, padding:"14px 16px", marginBottom:16, display:"flex", alignItems:"center", gap:12 }}>
+        <div style={{ fontSize:32 }}>📋</div>
+        <div>
+          <div style={{ fontSize:10, color:"#00d4ff", fontWeight:700, letterSpacing:1 }}>OFFICIAL ROAD CODE</div>
+          <div style={{ fontSize:15, fontWeight:800, color:"#f1f5f9" }}>{country} Traffic Laws</div>
+          <div style={{ fontSize:11, color:"#334155" }}>Motor Vehicles Act · Current Edition</div>
+        </div>
+        <div style={{ marginLeft:"auto" }}><Tag color="#22c55e">IN FORCE</Tag></div>
+      </div>
+
+      {/* Search */}
+      <div style={{ position:"relative", marginBottom:12 }}>
+        <span style={{ position:"absolute", left:12, top:"50%", transform:"translateY(-50%)", fontSize:14, color:"#334155" }}>🔍</span>
+        <input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search rules…"
+          style={{ width:"100%", background:"#0a1525", border:"1px solid #0f2040", borderRadius:10, padding:"10px 14px 10px 36px", color:"#f1f5f9", fontSize:13 }}/>
+      </div>
+
+      {/* Category pills */}
+      <div style={{ display:"flex", gap:6, overflowX:"auto", marginBottom:16, paddingBottom:4, scrollbarWidth:"none" }}>
+        {cats.map((c,i)=><Pill key={c} active={catFilter===c} onClick={()=>setCatFilter(c)} color={i===0?"#00d4ff":catColors[(i-1)%catColors.length]}>{c==="all"?"All":c}</Pill>)}
+      </div>
+
+      {/* Rule cards */}
+      {filtered.map((cat,ci)=>{
+        const cc = catColors[ci % catColors.length];
+        const isOpen = open===ci;
+        return (
+          <div key={ci} style={{ marginBottom:10 }}>
+            <div onClick={()=>setOpen(isOpen?null:ci)} style={{ background:"#0a1525", border:1px solid ${cc}22, borderRadius:isOpen?"12px 12px 0 0":12, padding:"14px 16px", cursor:"pointer", display:"flex", alignItems:"center", gap:12 }}>
+              <div style={{ width:40, height:40, borderRadius:12, background:cc+"18", display:"flex", alignItems:"center", justifyContent:"center", fontSize:20, flexShrink:0 }}>{cat.icon}</div>
+              <div style={{ flex:1 }}>
+                <div style={{ fontSize:13, fontWeight:700, color:"#f1f5f9" }}>{cat.category}</div>
+                <div style={{ fontSize:11, color:"#334155", marginTop:2 }}>{cat.rules?.length} rule{cat.rules?.length!==1?"s":""}</div>
+              </div>
+              <div style={{ display:"flex", alignItems:"center", gap:8 }}>
+                {cat.severity && <Tag color={SEV_CLR[cat.severity]||"#64748b"}>{cat.severity}</Tag>}
+                <span style={{ color:"#1e3a5a", fontSize:16, transform:isOpen?"rotate(90deg)":"none", transition:"0.2s" }}>›</span>
+              </div>
+            </div>
+            {isOpen && (
+              <div style={{ background:"#060f1e", border:1px solid ${cc}18, borderTop:"none", borderRadius:"0 0 12px 12px" }}>
+                {(cat.rules||[]).map((r,ri)=>(
+                  <div key={ri} style={{ padding:"13px 16px", borderBottom:ri<cat.rules.length-1?"1px solid #0a1525":"none" }}>
+                    <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start", gap:10 }}>
+                      <div style={{ flex:1 }}>
+                        <div style={{ fontSize:13, color:"#e2e8f0", fontWeight:600, lineHeight:1.4 }}>{r.rule}</div>
+                        {r.note && <div style={{ fontSize:11, color:"#334155", marginTop:4, lineHeight:1.5 }}>ℹ️ {r.note}</div>}
+                        {r.penalty && <div style={{ fontSize:11, color:"#ef4444", marginTop:4 }}>⚠️ Penalty: {r.penalty}</div>}
+                      </div>
+                      <div style={{ background:cc+"18", border:1px solid ${cc}35, borderRadius:8, padding:"4px 10px", fontSize:11, fontWeight:700, color:cc, flexShrink:0, textAlign:"center", maxWidth:100 }}>{r.limit}</div>
+                    </div>
+                  </div>
+                ))}
+                {/* Law reference footer */}
+                {cat.lawRef && (
+                  <div style={{ padding:"10px 16px", background:cc+"08", borderTop:1px solid ${cc}15, display:"flex", alignItems:"center", gap:8 }}>
+                    <span style={{ fontSize:11, color:cc+"99" }}>📜</span>
+                    <span style={{ fontSize:10, color:"#334155" }}>Legal ref: {cat.lawRef}</span>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })}
+
+      {filtered.length===0 && (
+        <div style={{ textAlign:"center", padding:"40px 20px", color:"#334155" }}>
+          <div style={{ fontSize:30, marginBottom:8 }}>🔍</div>
+          <div style={{ fontSize:13 }}>No rules match your search</div>
+        </div>
+      )}
+
+      <div style={{ marginTop:14 }}><AdBanner idx={3}/></div>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ─── GOV'T TAB — FINES ────────────────────────────────────────────────────────
+// ═══════════════════════════════════════════════════════════════════════════════
+function FinesPanel({ fines, currency }) {
+  const [search, setSearch] = useState("");
+  const [sevFilter, setSevFilter] = useState("all");
+  const [selected, setSelected] = useState(null);
+  const [calcOpen, setCalcOpen] = useState(false);
+  const [calcOffense, setCalcOffense] = useState(0);
+  const [calcPrior, setCalcPrior] = useState(false);
+  const [calcCom, setCalcCom] = useState(false);
+
+  const sevs = ["all","low","medium","high","critical"];
+  const filtered = (fines||[]).filter(f=>{
+    const ms = (f.violation||"").toLowerCase().includes(search.toLowerCase());
+    const mf = sevFilter==="all" || f.severity===sevFilter;
+    return ms && mf;
+  });
+
+  const calcFine = () => {
+    if (!fines?.[calcOffense]) return "—";
+    let base = fines[calcOffense].rawAmount || 100;
+    if (calcPrior) base *= 2;
+    if (calcCom) base *= 1.5;
+    return ${currency}${Math.round(base).toLocaleString()};
+  };
+
+  return (
+    <div>
+      {/* Header stat bar */}
+      <div style={{ display:"flex", gap:8, marginBottom:16 }}>
+        {[["critical","#a855f7","🔴 Critical"],["high","#ef4444","🔶 High"],["medium","#f97316","🟡 Medium"],["low","#22c55e","🟢 Low"]].map(([s,c,lbl])=>{
+          const cnt = (fines||[]).filter(f=>f.severity===s).length;
+          return cnt>0 ? (
+            <div key={s} onClick={()=>setSevFilter(sevFilter===s?"all":s)} style={{ flex:1, background:c+"12", border:1px solid ${c}30, borderRadius:10, padding:"8px 6px", textAlign:"center", cursor:"pointer", opacity:sevFilter!=="all"&&sevFilter!==s?0.4:1, transition:"opacity 0.2s" }}>
+              <div style={{ fontSize:16, fontWeight:900, color:c }}>{cnt}</div>
+              <div style={{ fontSize:8, color:c+"99", fontWeight:700, marginTop:1 }}>{s.toUpperCase()}</div>
+            </div>
+          ) : n
